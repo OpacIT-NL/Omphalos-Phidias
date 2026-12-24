@@ -14,7 +14,8 @@ async function executeClosedStatement(database, sql, parameters = []) {
 
   try {
     if (typeof connection.prepare !== 'function') {
-      throw new Error('The MySQL connection does not support prepared statements');
+      if (typeof connection.execute !== 'function') throw new Error('The MySQL connection cannot execute statements');
+      return await connection.execute(String(sql), parameters);
     }
     statement = await connection.prepare(String(sql));
     return await statement.execute(parameters);

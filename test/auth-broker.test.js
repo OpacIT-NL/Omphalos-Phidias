@@ -65,6 +65,9 @@ test('authentication broker proxies application authentication without exposing 
   assert.equal((await fetch(`http://127.0.0.1:${broker.address().port}/v1/credential`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tampered) })).status, 401);
 
   await auth.createUser('ssh-user', 'a sufficiently long password');
+  const sshUser = auth.user('ssh-user');
+  auth.setGrants('user', sshUser.id, 'core', ['login', 'console']);
+  auth.setGrants('user', sshUser.id, projectId, ['login_rc']);
   const sshRequest = { projectId, channel: 'RC', timestamp: Date.now(), nonce: crypto.randomBytes(16).toString('hex'), purpose: 'ssh-auth' };
   sshRequest.signature = signRequest(applicationKey, sshRequest);
   sshRequest.credentials = encryptResponse(applicationKey, sshRequest, { username: 'ssh-user', password: 'a sufficiently long password', ip: '127.0.0.1' });
