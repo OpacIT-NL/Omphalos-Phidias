@@ -15,7 +15,7 @@ test('credential blocks retrieve and use secrets through the signed broker', asy
   const auth = new Auth(path.join(directory, 'auth.sqlite'), { keyFile: path.join(directory, 'phidias.key') });
   const projectId = crypto.randomUUID(), applicationKey = auth.ensureApplicationKey(projectId);
   auth.createCredential({ type: 'other', name: 'Remote API', username: 'service', password: 'remote-password', extra: {} });
-  const broker = createAuthBroker({ auth, mysqlConfig: null, logger: { info() {}, error() {} } });
+  const broker = createAuthBroker({ auth, logger: { info() {}, error() {} } });
   await new Promise(resolve => broker.listen(0, '127.0.0.1', resolve));
   await fs.writeFile(path.join(directory, 'application.key'), applicationKey);
   await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({

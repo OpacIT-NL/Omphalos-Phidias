@@ -1,5 +1,7 @@
 'use strict';
 
+const { executeClosedStatement } = require('./mysql_statement.cjs');
+
 const MAX_QUERIES = 1000;
 const MAX_QUERY_BYTES = 1024 * 1024;
 
@@ -38,7 +40,7 @@ async function runBulkQueries(database, queries, signal) {
     for (let index = 0; index < queries.length; index++) {
       signal?.throwIfAborted();
       try {
-        const [rows] = await connection.execute(queries[index]);
+        const [rows] = await executeClosedStatement(connection, queries[index]);
         responses.push(rows);
       } catch (error) {
         error.bulkQueryNumber = index + 1;

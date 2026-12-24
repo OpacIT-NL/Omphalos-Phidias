@@ -8,27 +8,47 @@ const crypto = require('node:crypto');
 const { Auth } = require('../lib/auth');
 const { createAuthBroker, signRequest, encryptResponse, decryptResponse } = require('../lib/auth-broker');
 
-test('authentication broker verifies app keys, encrypts MySQL settings, and rejects replay', async t => {
+test('authentication broker proxies application authentication without exposing its database settings', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'phidias-broker-'));
   const auth = new Auth(path.join(directory, 'auth.sqlite'), { keyFile: path.join(directory, 'phidias.key') });
   const projectId = crypto.randomUUID(), applicationKey = auth.ensureApplicationKey(projectId);
   const stored = auth.db.prepare('SELECT key_hash,encrypted_key FROM application_keys WHERE project_id=?').get(projectId);
   assert.equal(stored.key_hash, crypto.createHash('sha256').update(applicationKey).digest('hex'));
   assert.equal(stored.encrypted_key.includes(applicationKey.toString('base64')), false);
-  const mysql = { host: 'mysql.internal', port: 3306, username: 'apps', password: 'top-secret', database: 'phidias' };
-  const broker = createAuthBroker({ auth, mysqlConfig: mysql, logger: { info() {}, error() {} } });
+  const password = 'a sufficiently long password';
+  await auth.createUser('app-user', password);
+  const broker = createAuthBroker({ auth, logger: { info() {}, error() {} } });
   await new Promise(resolve => broker.listen(0, '127.0.0.1', resolve));
   t.after(async () => { await new Promise(resolve => broker.close(resolve)); auth.close(); await fs.rm(directory, { recursive: true, force: true }); });
-  const request = { projectId, channel: 'RC', timestamp: Date.now(), nonce: crypto.randomBytes(16).toString('hex') };
+  const request = { projectId, channel: 'RC', timestamp: Date.now(), nonce: crypto.randomBytes(16).toString('hex'), purpose: 'auth', operation: 'ready' };
   request.signature = signRequest(applicationKey, request);
-  const send = () => fetch(`http://127.0.0.1:${broker.address().port}/v1/bootstrap`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });
+  request.credentials = encryptResponse(applicationKey, request, {});
+  const send = () => fetch(`http://127.0.0.1:${broker.address().port}/v1/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });
   const response = await send(); assert.equal(response.status, 200);
   const envelope = await response.json();
-  assert.equal(JSON.stringify(envelope).includes(mysql.password), false);
-  assert.deepEqual(decryptResponse(applicationKey, request, envelope).mysql, mysql);
+  assert.equal(JSON.stringify(envelope).includes('mysql.internal'), false);
+  assert.deepEqual(decryptResponse(applicationKey, request, envelope).value, { ready: true });
   assert.equal((await send()).status, 401);
   const forged = { ...request, nonce: crypto.randomBytes(16).toString('hex'), timestamp: Date.now(), signature: '0'.repeat(128) };
-  assert.equal((await fetch(`http://127.0.0.1:${broker.address().port}/v1/bootstrap`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(forged) })).status, 401);
+  assert.equal((await fetch(`http://127.0.0.1:${broker.address().port}/v1/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(forged) })).status, 401);
+
+  const authOperation = async (operation, details) => {
+    const operationRequest = { projectId, channel: 'RC', timestamp: Date.now(), nonce: crypto.randomBytes(16).toString('hex'), purpose: 'auth', operation };
+    operationRequest.signature = signRequest(applicationKey, operationRequest);
+    operationRequest.credentials = encryptResponse(applicationKey, operationRequest, details);
+    const operationResponse = await fetch(`http://127.0.0.1:${broker.address().port}/v1/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(operationRequest) });
+    assert.equal(operationResponse.status, 200);
+    return decryptResponse(applicationKey, operationRequest, await operationResponse.json());
+  };
+  const loggedIn = await authOperation('login', { username: 'app-user', password, kind: 'browser', ip: '127.0.0.1' });
+  assert.equal(loggedIn.ok, true);
+  assert.equal(loggedIn.value.username, 'app-user');
+  assert.match(loggedIn.value.token, /^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(loggedIn).includes(password), false);
+  assert.equal((await authOperation('session', { token: loggedIn.value.token, kind: 'browser' })).value.username, 'app-user');
+  assert.equal((await authOperation('status', { token: loggedIn.value.token, kind: 'browser' })).value, 'valid');
+  assert.equal((await authOperation('logout', { token: loggedIn.value.token, kind: 'browser' })).value.username, 'app-user');
+  assert.equal((await authOperation('session', { token: loggedIn.value.token, kind: 'browser' })).value, null);
 
   auth.createCredential({ type: 'other', name: 'API Service', username: 'service', password: 'credential-secret', extra: { scope: 'read' } });
   const credentialRequest = { projectId, channel: 'RC', timestamp: Date.now(), nonce: crypto.randomBytes(16).toString('hex'), purpose: 'credential', selector: 'API Service', types: ['other'] };

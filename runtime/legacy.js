@@ -1,6 +1,19 @@
 'use strict';
 
 const ACTION = 'action';
+const executeClosedStatement = async (database, sql, parameters = []) => {
+  const borrowed = typeof database?.getConnection === 'function';
+  const connection = borrowed ? await database.getConnection() : database;
+  let statement;
+  try {
+    if (typeof connection?.prepare !== 'function') throw new Error('The MySQL connection does not support prepared statements');
+    statement = await connection.prepare(String(sql));
+    return await statement.execute(parameters);
+  } finally {
+    try { if (statement) await statement.close(); }
+    finally { if (borrowed) connection.release(); }
+  }
+};
 const slug = filename => filename.replace(/\.js$/i, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
 const kinds = port => (port.types || []).map(type => String(type).toLowerCase());
 const isAction = port => kinds(port).includes(ACTION);
@@ -260,7 +273,7 @@ async function executeLegacy(definition, ctx, block, connectedInputs, follow) {
   if (definition.type === 'database_query') {
     try {
       const database = await ctx.database();
-      const [rows] = await database.execute(String(getInput('query', '')));
+      const [rows] = await executeClosedStatement(database, getInput('query', ''));
       api.StoreOutputValue(rows, 'response');
       api.RunNextBlock('action');
     } catch (error) {

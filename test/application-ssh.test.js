@@ -26,7 +26,7 @@ test('deployed application SSH uses brokered Phidias credentials and forwards it
   const auth = new Auth(path.join(directory, 'broker-auth.sqlite'), { keyFile: path.join(directory, 'phidias.key') });
   await auth.createUser('app-operator', 'a sufficiently long password');
   const projectId = crypto.randomUUID(), applicationKey = auth.ensureApplicationKey(projectId);
-  const broker = createAuthBroker({ auth, mysqlConfig: null, logger: { info() {}, error() {} } });
+  const broker = createAuthBroker({ auth, logger: { info() {}, error() {} } });
   await new Promise((resolve, reject) => { broker.once('error', reject); broker.listen(0, '127.0.0.1', resolve); });
   const sshPort = await availablePort();
   await fs.writeFile(path.join(directory, 'application.key'), applicationKey);

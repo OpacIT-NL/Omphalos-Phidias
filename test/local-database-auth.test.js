@@ -12,16 +12,19 @@ const { createApp, loadDefinitions } = require('../runtime/app');
 const node = (id, type, options = {}) => ({ id, type, x: 0, y: 0, options });
 const edge = (id, from, output, to, input = 'action', kind = 'action') => ({ id, from, output, to, input, kind });
 const reply = (id, body) => node(id, 'respond', { status: 200, format: 'Text', body, headers: '{}' });
+const preparedDatabase = execute => ({
+  async prepare(sql) {
+    return { execute: parameters => execute(sql, parameters), async close() {} };
+  }
+});
 
 test('local database authentication reads only the required users columns and keeps ordinary sessions in memory', async () => {
   const passwordHash = await argon2.hash('correct horse battery staple', { type: argon2.argon2id });
   const queries = [];
-  const database = {
-    async execute(sql, parameters) {
+  const database = preparedDatabase(async (sql, parameters) => {
       queries.push({ sql, parameters });
       return [[parameters[0] === 'alice' ? { id: 42, username: 'alice', password_hash: passwordHash, allow_login: 1, ignored: 'value' } : undefined].filter(Boolean), []];
-    }
-  };
+  });
   const authentication = new LocalDatabaseAuth(database, { cookieName: 'local_test_session' });
 
   await assert.rejects(authentication.login('alice', 'wrong password', '127.0.0.1'), /Invalid username or password/);
@@ -47,11 +50,9 @@ test('local database authentication reads only the required users columns and ke
 
 test('local database authentication refuses an account when allow_login is 0', async () => {
   const passwordHash = await argon2.hash('correct horse battery staple', { type: argon2.argon2id });
-  const database = {
-    async execute() {
+  const database = preparedDatabase(async () => {
       return [[{ id: 42, username: 'alice', password_hash: passwordHash, allow_login: 0 }], []];
-    }
-  };
+  });
   const authentication = new LocalDatabaseAuth(database);
   await assert.rejects(
     authentication.login('alice', 'correct horse battery staple', '127.0.0.1'),
@@ -63,12 +64,10 @@ test('local database authentication refuses an account when allow_login is 0', a
 
 test('local account registration validates consent and stores an Argon2id password hash', async () => {
   const inserts = [];
-  const database = {
-    async execute(sql, parameters) {
+  const database = preparedDatabase(async (sql, parameters) => {
       inserts.push({ sql, parameters });
       return [{ insertId: 91 }, []];
-    }
-  };
+  });
   const authentication = new LocalDatabaseAuth(database);
   const account = {
     username: 'New.User', email: 'Person@Example.TEST', password: 'a-long-registration-password',
@@ -109,13 +108,11 @@ test('Login Local, local session check, userid output, and Logout Local work thr
 
   const passwordHash = await argon2.hash('application-password', { type: argon2.argon2id });
   const queries = [];
-  const applicationDatabase = {
-    async execute(sql, parameters) {
+  const applicationDatabase = preparedDatabase(async (sql, parameters) => {
       queries.push({ sql, parameters });
       if (sql.startsWith('INSERT INTO `users`')) return [{ insertId: 7002 }, []];
       return [[parameters[0] === 'local-user' ? { id: 7001, username: 'local-user', password_hash: passwordHash, allow_login: 1 } : undefined].filter(Boolean), []];
-    }
-  };
+  });
   const blocks = [
     node('protected-endpoint', 'http', { method: 'GET', path: '/local' }),
     node('local-check', 'check_if_user_is_logged_in_local'),

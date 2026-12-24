@@ -11,17 +11,22 @@ function memoryDatabase(type = 'system_group') {
   const messages = [];
   return {
     messages,
-    async execute(sql, parameters) {
-      if (sql.startsWith('SELECT `c`.`id`')) return [[{ id: 7, chat_type: type, title: 'Friends', created_at: 10, last_read_message_id: null, last_message_id: 2, last_message_at: 20 }]];
-      if (sql.startsWith('SELECT `id`,`chat_type`,`title`')) return [[{ id: 7, chat_type: type, title: 'Friends' }]];
-      if (sql.startsWith('SELECT `id` FROM `plural_chat_participants`')) return [[{ id: 3 }]];
-      if (sql.startsWith('SELECT `id`,`conversation_id`')) return [messages.filter(message => Number(message.id) > Number(parameters[1]))];
-      if (sql.startsWith('INSERT INTO `plural_chat_messages`')) {
-        const id = messages.length + 1;
-        messages.push({ id, conversation_id: parameters[0], sender_system_id: parameters[1], sender_member_id: parameters[2], sender_system_name: parameters[3], sender_member_name: parameters[4], sender_proxy_prefix: parameters[5], sender_proxy_suffix: parameters[6], body: parameters[7], created_at: parameters[8], edited_at: null });
-        return [{ insertId: id, affectedRows: 1 }];
-      }
-      throw new Error(`Unexpected SQL: ${sql}`);
+    async prepare(sql) {
+      return {
+        async execute(parameters) {
+          if (sql.startsWith('SELECT `c`.`id`')) return [[{ id: 7, chat_type: type, title: 'Friends', created_at: 10, last_read_message_id: null, last_message_id: 2, last_message_at: 20 }]];
+          if (sql.startsWith('SELECT `id`,`chat_type`,`title`')) return [[{ id: 7, chat_type: type, title: 'Friends' }]];
+          if (sql.startsWith('SELECT `id` FROM `plural_chat_participants`')) return [[{ id: 3 }]];
+          if (sql.startsWith('SELECT `id`,`conversation_id`')) return [messages.filter(message => Number(message.id) > Number(parameters[1]))];
+          if (sql.startsWith('INSERT INTO `plural_chat_messages`')) {
+            const id = messages.length + 1;
+            messages.push({ id, conversation_id: parameters[0], sender_system_id: parameters[1], sender_member_id: parameters[2], sender_system_name: parameters[3], sender_member_name: parameters[4], sender_proxy_prefix: parameters[5], sender_proxy_suffix: parameters[6], body: parameters[7], created_at: parameters[8], edited_at: null });
+            return [{ insertId: id, affectedRows: 1 }];
+          }
+          throw new Error(`Unexpected SQL: ${sql}`);
+        },
+        async close() {}
+      };
     }
   };
 }

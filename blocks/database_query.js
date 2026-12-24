@@ -1,3 +1,7 @@
+'use strict';
+
+const { executeClosedStatement } = require('./mysql_statement.cjs');
+
 module.exports = {
     name: "Database SQL Query",
 
@@ -57,7 +61,7 @@ module.exports = {
             }
     
             const query = this.GetInputValue("query", cache);
-            const [rows, fields] = await dbcon.con.execute(query);
+            const [rows] = await executeClosedStatement(dbcon.con, query);
     
             this.StoreOutputValue(rows, "response", cache);
             this.RunNextBlock("action", cache);

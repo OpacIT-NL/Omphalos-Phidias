@@ -90,7 +90,7 @@ async function createServer({ directory = loadConfig().directory, repositoryDire
   const auth = await openAuth(authConfig, { secureCookies, keyFile });
   const store = new Store(directory, repositoryDirectory, { authDatabase, authConfigFile, authProvider: authConfig.provider, databaseCredential: id => auth.databaseCredential(id), applicationKey: async id => { const key = await auth.ensureApplicationKey(id); await auth.flush?.(); return key; } }); await store.init();
   const repositorySettings = await new RepositorySettings(path.join(store.repositoryDirectory, '.settings.json')).init();
-  const brokerServer = authConfig.broker?.enabled ? createAuthBroker({ auth, mysqlConfig: authConfig.provider === 'mysql' ? authConfig.mysql : null, logger }) : null;
+  const brokerServer = authConfig.broker?.enabled ? createAuthBroker({ auth, logger }) : null;
   const webConsoles = new Map();
   let commandConsoleFactory = null;
   const consoleKey = session => `${session.username}:${session.csrfToken}`;

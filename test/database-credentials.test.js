@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeDefinition, executeLegacy } = require('../runtime/legacy');
 const { mysqlPoolOptions } = require('../runtime/app');
+const { executeClosedStatement } = require('../blocks/mysql_statement.cjs');
 
 const context = database => ({
   render: value => value,
@@ -14,17 +15,50 @@ const context = database => ({
   logDatabase: database
 });
 
+const preparedPool = (execute, events = []) => ({
+  async getConnection() {
+    events.push('acquire');
+    return {
+      async prepare(query) {
+        events.push(['prepare', query]);
+        return {
+          async execute(parameters) {
+            events.push(['execute', parameters]);
+            return execute(query, parameters);
+          },
+          async close() { events.push(['close', query]); }
+        };
+      },
+      release() { events.push('release'); }
+    };
+  }
+});
+
+test('MySQL statements are closed and borrowed connections are released after success and failure', async () => {
+  const successEvents = [];
+  const result = await executeClosedStatement(preparedPool(async () => [[{ answer: 42 }], []], successEvents), 'SELECT ?', [42]);
+  assert.deepEqual(result[0], [{ answer: 42 }]);
+  assert.deepEqual(successEvents, ['acquire', ['prepare', 'SELECT ?'], ['execute', [42]], ['close', 'SELECT ?'], 'release']);
+
+  const failureEvents = [];
+  await assert.rejects(
+    executeClosedStatement(preparedPool(async () => { throw new Error('query failed'); }, failureEvents), 'BROKEN'),
+    /query failed/
+  );
+  assert.deepEqual(failureEvents, ['acquire', ['prepare', 'BROKEN'], ['execute', []], ['close', 'BROKEN'], 'release']);
+});
+
 test('Database SQL Query uses the application database pool and follows success and error branches', async () => {
   const definition = normalizeDefinition(require('../blocks/database_query'), 'database_query.js');
   const block = { id: 'query', options: { query: 'SELECT 42 AS answer' } };
   const calls = [], branches = [];
-  const successful = context(async () => ({ execute: async query => { calls.push(query); return [[{ answer: 42 }], []]; } }));
+  const successful = context(async () => preparedPool(async query => { calls.push(query); return [[{ answer: 42 }], []]; }));
   await executeLegacy(definition, successful, block, {}, async branch => { branches.push(branch); });
   assert.deepEqual(calls, ['SELECT 42 AS answer']);
   assert.deepEqual(successful.values.get('query:response'), [{ answer: 42 }]);
   assert.deepEqual(branches, ['action']);
 
-  const failedBranches = [], failed = context(async () => ({ execute: async () => { throw new Error('database offline'); } }));
+  const failedBranches = [], failed = context(async () => preparedPool(async () => { throw new Error('database offline'); }));
   await executeLegacy(definition, failed, block, {}, async branch => { failedBranches.push(branch); });
   assert.equal(failed.values.get('query:errormsg'), 'database offline');
   assert.deepEqual(failedBranches, ['erroraction']);
@@ -34,7 +68,7 @@ test('Database SQL Query returns MySQL write results without treating them as ro
   const definition = normalizeDefinition(require('../blocks/database_query'), 'database_query.js');
   const block = { id: 'write', options: { query: 'INSERT INTO events (name) VALUES (\'ready\')' } };
   const result = { affectedRows: 1, insertId: 41, warningStatus: 0 };
-  const state = context(async () => ({ execute: async () => [result, undefined] }));
+  const state = context(async () => preparedPool(async () => [result, undefined]));
   const branches = [];
   await executeLegacy(definition, state, block, {}, async branch => { branches.push(branch); });
   assert.equal(state.values.get('write:response'), result);
@@ -46,7 +80,7 @@ test('Send Query to Log Database uses only the logging database pool', async () 
   const calls = [], outputs = {};
   const branch = await block.execute({
     database: async () => { throw new Error('application database must not be used'); },
-    logDatabase: async () => ({ execute: async query => { calls.push(query); return [{ affectedRows: 1, insertId: 7, warningStatus: 0 }, undefined]; } }),
+    logDatabase: async () => preparedPool(async query => { calls.push(query); return [{ affectedRows: 1, insertId: 7, warningStatus: 0 }, undefined]; }),
     signal: new AbortController().signal
   }, {}, { query: 'INSERT INTO traces VALUES (1)' }, (name, value) => { outputs[name] = value; });
   assert.equal(branch, 'action');
@@ -56,7 +90,7 @@ test('Send Query to Log Database uses only the logging database pool', async () 
 
   const failed = {};
   const failedBranch = await block.execute({
-    logDatabase: async () => ({ execute: async () => { throw new Error('logging database offline'); } }),
+    logDatabase: async () => preparedPool(async () => { throw new Error('logging database offline'); }),
     signal: new AbortController().signal
   }, {}, { query: 'SELECT 1' }, (name, value) => { failed[name] = value; });
   assert.equal(failedBranch, 'erroraction');
@@ -82,11 +116,16 @@ test('Database SQL Bulk Query accepts lists and text, preserves order, and repor
 
   const calls = [], outputs = {}, released = [];
   const connection = {
-    async execute(query) {
-      calls.push(query);
-      return query === 'INSERT ONE'
-        ? [{ affectedRows: 1, insertId: 9, warningStatus: 0 }, undefined]
-        : [[{ query }], []];
+    async prepare(query) {
+      return {
+        async execute() {
+          calls.push(query);
+          return query === 'INSERT ONE'
+            ? [{ affectedRows: 1, insertId: 9, warningStatus: 0 }, undefined]
+            : [[{ query }], []];
+        },
+        async close() { released.push(`closed:${query}`); }
+      };
     },
     release() { released.push(true); }
   };
@@ -96,12 +135,17 @@ test('Database SQL Bulk Query accepts lists and text, preserves order, and repor
   assert.deepEqual(outputs.responses, [[{ query: 'SELECT 1' }], { affectedRows: 1, insertId: 9, warningStatus: 0 }]);
   assert.equal(outputs.completed_count, 2); assert.equal(outputs.total_count, 2);
   assert.equal(outputs.failed_query_number, 0); assert.equal(outputs.error_message, '');
-  assert.equal(released.length, 1);
+  assert.deepEqual(released, ['closed:SELECT 1', 'closed:INSERT ONE', true]);
 
   const failedOutputs = {}, failedCalls = [];
   const failedBranch = await block.execute({
     database: async () => ({
-      async execute(query) { failedCalls.push(query); if (query === 'BROKEN') throw new Error('syntax error'); return [[{ ok: true }], []]; }
+      async prepare(query) {
+        return {
+          async execute() { failedCalls.push(query); if (query === 'BROKEN') throw new Error('syntax error'); return [[{ ok: true }], []]; },
+          async close() {}
+        };
+      }
     }),
     signal: new AbortController().signal
   }, {}, { queries: ['SELECT 1', 'BROKEN', 'SELECT 3'] }, (name, value) => { failedOutputs[name] = value; });

@@ -147,7 +147,7 @@ function validateAppConfig(value) {
   const authProvider = auth.provider || 'sqlite';
   if (!['sqlite', 'mysql'].includes(authProvider)) throw new Error('config.json: auth.provider must be sqlite or mysql');
   if (authProvider === 'sqlite' && (typeof auth.database !== 'string' || !auth.database.trim())) throw new Error('config.json: auth.database must be a SQLite file path');
-  if (authProvider === 'mysql' && (!auth.broker || typeof auth.broker !== 'object' || Array.isArray(auth.broker) || typeof auth.broker.url !== 'string')) throw new Error('config.json: auth.broker.url is required for MySQL authentication');
+  if (authProvider === 'mysql' && (!auth.broker || typeof auth.broker !== 'object' || Array.isArray(auth.broker) || typeof auth.broker.url !== 'string')) throw new Error('config.json: auth.broker.url is required for brokered authentication');
   if (auth.broker !== undefined) {
     if (!auth.broker || typeof auth.broker !== 'object' || Array.isArray(auth.broker) || typeof auth.broker.url !== 'string') throw new Error('config.json: auth.broker.url must be an HTTP or HTTPS URL');
     let broker;
@@ -193,6 +193,7 @@ function brokerSignatureText(request) {
   const base = `${request.projectId}\n${request.channel}\n${request.timestamp}\n${request.nonce}`;
   if (request.purpose === 'credential') return `${base}\ncredential\n${request.selector}\n${request.types.join(',')}`;
   if (request.purpose === 'ssh-auth') return `${base}\nssh-auth`;
+  if (request.purpose === 'auth') return `${base}\nauth\n${request.operation}`;
   return base;
 }
 function readApplicationKey(config, directory) {
@@ -229,9 +230,8 @@ async function requestBroker(config, directory, endpoint, details = {}) {
 }
 async function bootstrapAuthentication(config, directory = __dirname) {
   if (config.auth.provider !== 'mysql') return config.auth;
-  const value = await requestBroker(config, directory, '/v1/bootstrap');
-  if (!value.mysql || value.expiresAt <= Date.now()) throw new Error('Authentication broker response is invalid or expired');
-  config.auth.mysql = value.mysql;
+  const value = await requestBroker(config, directory, '/v1/auth', { purpose: 'auth', operation: 'ready', secret: {} });
+  if (!value.ok || !value.value?.ready || value.expiresAt <= Date.now()) throw new Error('Authentication broker response is invalid or expired');
   return config.auth;
 }
 function attachWorkflowContext(error, workspace, block, definition) {
@@ -441,10 +441,11 @@ function createApp({ directory = __dirname, document, definitions, onError, onCo
       setImmediate(() => Promise.resolve(onControl(mode)).catch(reportError));
     };
     context.authentication = () => {
-      const resolved = applicationConfig.auth.provider === 'mysql' ? 'mysql' : path.resolve(directory, applicationConfig.auth.database);
+      const resolved = applicationConfig.auth.provider === 'mysql' ? `broker:${applicationConfig.auth.broker.url}` : path.resolve(directory, applicationConfig.auth.database);
       if (!authenticationStores.has(resolved)) {
-        const { WorkflowAuth, MySQLWorkflowAuth } = require('./auth');
-        authenticationStores.set(resolved, applicationConfig.auth.provider === 'mysql' ? new MySQLWorkflowAuth(applicationConfig.auth.mysql, { cookieName }) : new WorkflowAuth(resolved, { cookieName }));
+        const { WorkflowAuth, BrokerWorkflowAuth } = require('./auth');
+        const brokerRequest = (operation, secret) => requestBroker(applicationConfig, directory, '/v1/auth', { purpose: 'auth', operation, secret });
+        authenticationStores.set(resolved, applicationConfig.auth.provider === 'mysql' ? new BrokerWorkflowAuth(brokerRequest, { cookieName }) : new WorkflowAuth(resolved, { cookieName }));
       }
       return authenticationStores.get(resolved);
     };

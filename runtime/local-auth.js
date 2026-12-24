@@ -10,6 +10,20 @@ const digest = value => crypto.createHash('sha256').update(String(value)).digest
 let dummyHash;
 let argon2;
 
+async function executeClosedStatement(database, sql, parameters = []) {
+  const borrowed = typeof database?.getConnection === 'function';
+  const connection = borrowed ? await database.getConnection() : database;
+  let statement;
+  try {
+    if (typeof connection?.prepare !== 'function') throw new Error('The MySQL connection does not support prepared statements');
+    statement = await connection.prepare(String(sql));
+    return await statement.execute(parameters);
+  } finally {
+    try { if (statement) await statement.close(); }
+    finally { if (borrowed) connection.release(); }
+  }
+}
+
 function passwordLibrary() {
   argon2 ||= require('./password-hash');
   return argon2;
@@ -58,6 +72,10 @@ class LocalDatabaseAuth {
     this.pending = 0;
   }
 
+  execute(sql, parameters = []) {
+    return executeClosedStatement(this.database, sql, parameters);
+  }
+
   consumeAttempt(ip, username) {
     const now = Date.now();
     for (const [key, state] of this.attempts) if (state.expiresAt <= now) this.attempts.delete(key);
@@ -79,7 +97,7 @@ class LocalDatabaseAuth {
     this.pending++;
     try {
       const passwordHasher = passwordLibrary();
-      const [rows] = await this.database.execute('SELECT `id`,`username`,`password_hash`,`allow_login` FROM `users` WHERE `username` = ? LIMIT 1', [username]);
+      const [rows] = await this.execute('SELECT `id`,`username`,`password_hash`,`allow_login` FROM `users` WHERE `username` = ? LIMIT 1', [username]);
       const user = rows[0];
       const storedHash = typeof user?.password_hash === 'string' && user.password_hash.startsWith('$argon2id$') ? user.password_hash : null;
       const fallback = await (dummyHash ||= passwordHasher.hash(crypto.randomBytes(32), passwordOptions()));
@@ -109,7 +127,7 @@ class LocalDatabaseAuth {
       const passwordHash = await passwordLibrary().hash(password, passwordOptions());
       let result;
       try {
-        [result] = await this.database.execute(
+        [result] = await this.execute(
           'INSERT INTO `users` (`username`,`email`,`password_hash`,`allow_login`) VALUES (?,?,?,1)',
           [username, email, passwordHash]
         );
@@ -133,7 +151,7 @@ class LocalDatabaseAuth {
     this.pending++;
     try {
       const passwordHasher = passwordLibrary();
-      const [rows] = await this.database.execute('SELECT `id`,`username`,`password_hash`,`allow_login` FROM `users` WHERE `username` = ? LIMIT 1', [username]);
+      const [rows] = await this.execute('SELECT `id`,`username`,`password_hash`,`allow_login` FROM `users` WHERE `username` = ? LIMIT 1', [username]);
       const user = rows[0];
       const storedHash = typeof user?.password_hash === 'string' && user.password_hash.startsWith('$argon2id$') ? user.password_hash : null;
       const fallback = await (dummyHash ||= passwordHasher.hash(crypto.randomBytes(32), passwordOptions()));
@@ -144,12 +162,12 @@ class LocalDatabaseAuth {
       if (Number(user.allow_login) !== 1) throw authError('This account is not allowed to change its password.', 403);
 
       const passwordHash = await passwordHasher.hash(newPassword, passwordOptions());
-      const [result] = await this.database.execute(
+      const [result] = await this.execute(
         'UPDATE `users` SET `password_hash` = ? WHERE `id` = ? AND `password_hash` = ?',
         [passwordHash, user.id, storedHash]
       );
       if (result?.affectedRows !== undefined && Number(result.affectedRows) !== 1) throw authError('The password changed during this request. Try again.', 409);
-      await this.database.execute('DELETE FROM `sessions` WHERE `user_id` = ?', [user.id]);
+      await this.execute('DELETE FROM `sessions` WHERE `user_id` = ?', [user.id]);
       for (const [key, session] of this.sessions) if (session.userid === String(user.id)) this.sessions.delete(key);
       return { userid: String(user.id), username: String(user.username) };
     } finally {
@@ -170,7 +188,7 @@ class LocalDatabaseAuth {
     };
     const tokenHash = digest(token);
     if (remember) {
-      await this.database.execute(
+      await this.execute(
         'INSERT INTO `sessions` (`token_hash`,`user_id`,`created_at`,`last_used_at`) VALUES (?,?,?,?)',
         [tokenHash, user.id, now, now]
       );
@@ -204,7 +222,7 @@ class LocalDatabaseAuth {
         return null;
       }
       if (session.remembered && now - session.lastPersistedAt >= PERSISTENT_TOUCH_MS) {
-        await this.database.execute('UPDATE `sessions` SET `last_used_at` = ? WHERE `token_hash` = ?', [now, key]);
+        await this.execute('UPDATE `sessions` SET `last_used_at` = ? WHERE `token_hash` = ?', [now, key]);
         session.lastPersistedAt = now;
       } else if (!session.remembered) {
         session.expiresAt = now + SESSION_MS;
@@ -212,13 +230,13 @@ class LocalDatabaseAuth {
       return this.publicSession(session);
     }
 
-    const [rows] = await this.database.execute(
+    const [rows] = await this.execute(
       'SELECT `u`.`id`,`u`.`username`,`u`.`allow_login` FROM `sessions` AS `s` INNER JOIN `users` AS `u` ON `u`.`id` = `s`.`user_id` WHERE `s`.`token_hash` = ? LIMIT 1',
       [key]
     );
     const user = rows[0];
     if (!user || Number(user.allow_login) !== 1) {
-      if (user) await this.database.execute('DELETE FROM `sessions` WHERE `token_hash` = ?', [key]);
+      if (user) await this.execute('DELETE FROM `sessions` WHERE `token_hash` = ?', [key]);
       return null;
     }
     session = {
@@ -229,7 +247,7 @@ class LocalDatabaseAuth {
       lastPersistedAt: now
     };
     this.sessions.set(key, session);
-    await this.database.execute('UPDATE `sessions` SET `last_used_at` = ? WHERE `token_hash` = ?', [now, key]);
+    await this.execute('UPDATE `sessions` SET `last_used_at` = ? WHERE `token_hash` = ?', [now, key]);
     return this.publicSession(session);
   }
 
@@ -249,7 +267,7 @@ class LocalDatabaseAuth {
     if (token && /^[a-f0-9]{64}$/.test(token)) {
       const key = digest(token);
       this.sessions.delete(key);
-      if (session?.remembered) await this.database.execute('DELETE FROM `sessions` WHERE `token_hash` = ?', [key]);
+      if (session?.remembered) await this.execute('DELETE FROM `sessions` WHERE `token_hash` = ?', [key]);
     }
     return session;
   }

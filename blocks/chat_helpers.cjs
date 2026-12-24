@@ -1,5 +1,7 @@
 'use strict';
 
+const { executeClosedStatement } = require('./mysql_statement.cjs');
+
 const CHAT_TYPES = new Set(['internal_direct', 'internal_group', 'system_direct', 'system_group']);
 const INTERNAL_TYPES = new Set(['internal_direct', 'internal_group']);
 const MAX_MESSAGE_LENGTH = 4000;
@@ -99,7 +101,7 @@ async function withTransaction(database, operation) {
 }
 
 async function conversation(database, conversationID) {
-  const [rows] = await database.execute(
+  const [rows] = await executeClosedStatement(database,
     'SELECT `id`,`chat_type`,`title` FROM `plural_chat_conversations` WHERE `id` = ? LIMIT 1',
     [identifier(conversationID, 'Conversation ID')]
   );
@@ -116,7 +118,7 @@ async function authorize(database, conversationID, systemID, memberID = '') {
     ? 'SELECT `id` FROM `plural_chat_participants` WHERE `conversation_id` = ? AND `participant_type` = \'member\' AND `system_id` = ? AND `member_id` = ? LIMIT 1'
     : 'SELECT `id` FROM `plural_chat_participants` WHERE `conversation_id` = ? AND `participant_type` = \'system\' AND `system_id` = ? LIMIT 1';
   const parameters = internal ? [chat.id, systemID, memberID] : [chat.id, systemID];
-  const [rows] = await database.execute(sql, parameters);
+  const [rows] = await executeClosedStatement(database, sql, parameters);
   if (!rows[0]) throw Object.assign(new Error('You do not have access to this conversation'), { status: 403 });
   return { ...chat, systemID, memberID, internal };
 }
@@ -135,11 +137,11 @@ async function createConversation(database, type, title, creatorSystemID, creato
   if (type.endsWith('_group') && unique.length < 2) throw new Error('A group chat must contain at least two participants');
   const now = Date.now();
   return withTransaction(database, async connection => {
-    const [result] = await connection.execute(
+    const [result] = await executeClosedStatement(connection,
       'INSERT INTO `plural_chat_conversations` (`chat_type`,`title`,`created_by_system_id`,`created_by_member_id`,`created_at`) VALUES (?,?,?,?,?)',
       [type, title, creatorSystemID, creatorMemberID || null, now]
     );
-    for (const item of unique) await connection.execute(
+    for (const item of unique) await executeClosedStatement(connection,
       'INSERT INTO `plural_chat_participants` (`conversation_id`,`participant_type`,`system_id`,`member_id`,`joined_at`) VALUES (?,?,?,?,?)',
       [result.insertId, item.participantType, item.systemID, item.memberID, now]
     );
@@ -152,7 +154,7 @@ async function addParticipant(database, conversationID, systemID, memberID = '')
   const internal = INTERNAL_TYPES.has(chat.type);
   systemID = identifier(systemID, 'Participant System ID');
   memberID = identifier(memberID, 'Participant Member ID', internal);
-  await database.execute(
+  await executeClosedStatement(database,
     'INSERT INTO `plural_chat_participants` (`conversation_id`,`participant_type`,`system_id`,`member_id`,`joined_at`) VALUES (?,?,?,?,?)',
     [chat.id, internal ? 'member' : 'system', systemID, internal ? memberID : '', Date.now()]
   );
@@ -164,7 +166,7 @@ async function removeParticipant(database, conversationID, systemID, memberID = 
   const internal = INTERNAL_TYPES.has(chat.type);
   systemID = identifier(systemID, 'Participant System ID');
   memberID = identifier(memberID, 'Participant Member ID', internal);
-  const [result] = await database.execute(
+  const [result] = await executeClosedStatement(database,
     'DELETE FROM `plural_chat_participants` WHERE `conversation_id` = ? AND `participant_type` = ? AND `system_id` = ? AND `member_id` = ?',
     [chat.id, internal ? 'member' : 'system', systemID, internal ? memberID : '']
   );
@@ -174,7 +176,7 @@ async function removeParticipant(database, conversationID, systemID, memberID = 
 async function listConversations(database, systemID, memberID = '') {
   systemID = identifier(systemID, 'Viewer System ID');
   memberID = identifier(memberID, 'Viewer Member ID', false);
-  const [rows] = await database.execute(
+  const [rows] = await executeClosedStatement(database,
     `SELECT \`c\`.\`id\`,\`c\`.\`chat_type\`,\`c\`.\`title\`,\`c\`.\`created_at\`,\`p\`.\`last_read_message_id\`,MAX(\`m\`.\`id\`) AS \`last_message_id\`,MAX(\`m\`.\`created_at\`) AS \`last_message_at\`
        FROM \`plural_chat_conversations\` AS \`c\`
        INNER JOIN \`plural_chat_participants\` AS \`p\` ON \`p\`.\`conversation_id\` = \`c\`.\`id\`
@@ -190,7 +192,7 @@ async function listConversations(database, systemID, memberID = '') {
 
 async function listParticipants(database, conversationID, viewerSystemID, viewerMemberID = '') {
   const access = await authorize(database, conversationID, viewerSystemID, viewerMemberID);
-  const [rows] = await database.execute(
+  const [rows] = await executeClosedStatement(database,
     'SELECT `participant_type`,`system_id`,`member_id`,`joined_at`,`last_read_message_id` FROM `plural_chat_participants` WHERE `conversation_id` = ? ORDER BY `id` ASC',
     [access.id]
   );
@@ -206,7 +208,7 @@ async function sendMessage(database, access, body, sender = {}) {
   const proxyPrefix = sender.proxyPrefix == null ? null : String(sender.proxyPrefix).slice(0, 100);
   const proxySuffix = sender.proxySuffix == null ? null : String(sender.proxySuffix).slice(0, 100);
   const now = Date.now();
-  const [result] = await database.execute(
+  const [result] = await executeClosedStatement(database,
     'INSERT INTO `plural_chat_messages` (`conversation_id`,`sender_system_id`,`sender_member_id`,`sender_system_name`,`sender_member_name`,`sender_proxy_prefix`,`sender_proxy_suffix`,`body`,`created_at`) VALUES (?,?,?,?,?,?,?,?,?)',
     [access.id, access.systemID, memberID || null, systemName, memberName || null, proxyPrefix, proxySuffix, body, now]
   );
@@ -216,7 +218,7 @@ async function sendMessage(database, access, body, sender = {}) {
 async function messagesAfter(database, access, after = 0, limit = 100) {
   after = Number.isSafeInteger(Number(after)) && Number(after) >= 0 ? Number(after) : 0;
   limit = Math.max(1, Math.min(200, Number(limit) || 100));
-  const [rows] = await database.execute(
+  const [rows] = await executeClosedStatement(database,
     'SELECT `id`,`conversation_id`,`sender_system_id`,`sender_member_id`,`sender_system_name`,`sender_member_name`,`sender_proxy_prefix`,`sender_proxy_suffix`,`body`,`created_at`,`edited_at` FROM `plural_chat_messages` WHERE `conversation_id` = ? AND `id` > ? AND `deleted_at` IS NULL ORDER BY `id` ASC LIMIT ?',
     [access.id, after, limit]
   );

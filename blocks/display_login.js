@@ -13,7 +13,7 @@ const page = (directory, title, action, error = '', username = '') => renderAuth
 const sendPage = (ctx, status, error = '', username = '', values = {}) => sendAuthPage(ctx, 'login', status, { error, username, ...values });
 module.exports = {
   type: 'display_login', name: 'Display Login', category: 'Authentication',
-  description: 'Shows a browser login page backed by the authentication database in config.json.',
+  description: 'Shows a browser login page backed by the configured authentication storage.',
   inputPorts: [{ id: 'action', name: 'Action', kind: 'action', types: [] }],
   outputs: ['authenticated'],
   outputPorts: [{ id: 'authenticated', name: 'Already Logged In', kind: 'action', types: [] }],

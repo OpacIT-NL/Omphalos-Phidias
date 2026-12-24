@@ -202,6 +202,8 @@ Restart Phidias after changing the authentication backend or broker listener. Se
 
 Applications authenticate with their `application.key`. Broker requests are signed, time-limited, and protected against replay. Credential responses are encrypted for that application before being returned.
 
+When an exported application uses **Phidias auth broker** authentication, it sends encrypted login, session-check, token-status, and logout operations to the broker. The broker performs those operations against Phidias's active SQLite or MySQL authentication backend and returns only the authentication result. Authentication database connection settings are never sent to exported applications. Application and logging database credential sets continue to be delivered through the separate encrypted credential endpoint because those workflows connect to their selected databases directly.
+
 ### SSH consoles
 
 Phidias can expose its administration console over SSH. Configure the `ssh` object in `config.json` (or use `ssh enabled`, `ssh host`, and `ssh port` in configuration mode), save, and restart. Password login uses ordinary Phidias accounts and requires both the `login` and `console` core permissions. The private host key is generated automatically at the configured `hostKey` path.

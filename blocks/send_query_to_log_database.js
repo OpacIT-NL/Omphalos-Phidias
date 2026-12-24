@@ -1,5 +1,7 @@
 'use strict';
 
+const { executeClosedStatement } = require('./mysql_statement.cjs');
+
 module.exports = {
   type: 'send_query_to_log_database',
   name: 'Send Query to Log Database',
@@ -20,7 +22,7 @@ module.exports = {
   async execute(ctx, _options, inputs, setOutput) {
     try {
       const database = await ctx.logDatabase();
-      const [rows] = await database.execute(String(inputs.query));
+      const [rows] = await executeClosedStatement(database, inputs.query);
       setOutput('response', rows);
       setOutput('errormsg', '');
       return 'action';
